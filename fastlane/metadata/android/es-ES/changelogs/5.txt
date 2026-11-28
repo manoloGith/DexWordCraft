@@ -1,0 +1,1 @@
+Basada en WordCraft 0.18: cientos de arreglos y funciones de upstream; archivos, portapapeles y ajustes sobre la base nueva de WordCraft.

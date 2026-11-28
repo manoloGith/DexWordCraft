@@ -1,0 +1,1 @@
+Based on WordCraft 0.18: hundreds of upstream fixes and features; files, clipboard and settings on WordCraft's new base.

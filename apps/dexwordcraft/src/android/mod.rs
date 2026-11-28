@@ -1,14 +1,14 @@
-//! The Android side: the entry point and WordCraft's [`Services`] on craft-android (the Storage
-//! Access Framework's pickers, the clipboard, printing). Everything else (the JNI bridge, the
-//! environment, the activity's input, the lifecycle) is craft-android's.
+//! The Android side: the entry point, and the system services WordCraft reaches through
+//! craft-libs, on craft-android: rfd's pickers (the Storage Access Framework) and arboard's
+//! clipboard, patched with Android backends (craft-android/vendor), and Android's print dialog
+//! as the print spool's backend. Everything else (the JNI bridge, the environment, the activity's
+//! input, the lifecycle) is craft-android's.
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
 
+use craft::print::spool::{Pending, SpoolBackend};
 use craft_android::android::{self as platform, AndroidApp, clipboard::Clip, pickers::PickKind};
-use wordcraft_ui_egui::paste_picture::ClipboardPicture;
-use wordcraft_ui_egui::{FileDialogAnswer, FileDialogRequest, Services};
 
 use crate::{DexWord, Launch};
 
@@ -20,17 +20,25 @@ fn android_main(app: AndroidApp) {
     let Some(started) = platform::start(&app, &config) else { return };
     set_language();
     platform::diag(&format!("DexWordCraft {} (WordCraft {})", env!("CARGO_PKG_VERSION"), crate::wordcraft_version()));
-    let print_dir = Arc::new(started.data_dir.join("cache/print"));
+    // The system pickers and clipboard behind craft-libs' file service and clipboard.
+    rfd::set_backend(Box::new(SafPickers));
+    arboard::set_backend(Box::new(SystemClipboard));
+    let print: Arc<dyn SpoolBackend> = Arc::new(AndroidPrint { dir: started.data_dir.join("cache/print") });
     let launch = Launch::default();
     crate::run(
         |renderer| platform::native_options(&app, crate::native_options(renderer)),
         |cc| {
             platform::events::set_context(cc.egui_ctx.clone());
             platform::diag(&crate::renderer_line(cc));
-            let word = DexWord::new(cc, &launch, services(print_dir.clone()));
+            let word = DexWord::new(cc, &launch, Some(print.clone()))?;
+            // "Open with", DexFiles, "Share" and drops arrive as the desktop's OS requests do.
+            let intake = word.intake();
+            platform::events::on_open(move |paths| intake.open(paths.into_iter().map(PathBuf::from).collect()));
             // craft-android's shell: the activity's mouse, keyboard and insets, Back as the close
             // button (WordCraft asks about unsaved documents), the title for DeX's taskbar.
-            Box::new(craft_android::Shell::new(word).on_focus_lost(|w| w.focus_lost()).title(DexWord::title).on_theme_change(DexWord::on_theme_change))
+            Ok(Box::new(
+                craft_android::Shell::new(word).on_focus_lost(|w| w.focus_lost()).title(DexWord::title).on_theme_change(DexWord::on_theme_change),
+            ))
         },
     );
     // The window closed (WordCraft allowed it, after asking about unsaved changes).
@@ -52,72 +60,68 @@ fn set_language() {
     unsafe { std::env::set_var("WORDCRAFT_LANGUAGE", tag) };
 }
 
-/// WordCraft's filters (`("Documents", ["docx", …])`) as craft-android takes them. A filter with
-/// `*` (All files) makes the picker offer every file.
-fn filters(list: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
-    list.iter().map(|(name, exts)| ((*name).to_owned(), exts.iter().map(|e| (*e).to_owned()).collect())).collect()
+/// rfd's backend: the Storage Access Framework. craft-libs' file service asks from its own
+/// threads, never the interface's, so the picker (another activity) can pause this one.
+struct SafPickers;
+
+impl rfd::Backend for SafPickers {
+    fn pick(&self, kind: rfd::Kind, request: rfd::Request) -> rfd::Answer<Vec<PathBuf>> {
+        let kind = match kind {
+            rfd::Kind::OpenFile => PickKind::OpenFile,
+            rfd::Kind::OpenFiles => PickKind::OpenFiles,
+            rfd::Kind::Folder => PickKind::Folder,
+            rfd::Kind::Folders => PickKind::Folders,
+            rfd::Kind::Save => PickKind::Save,
+        };
+        platform::pickers::pick(kind, request.title.as_deref(), &request.filters, request.file_name.as_deref())
+    }
 }
 
-/// WordCraft's file dialogs as the system's pickers. The answer comes later through the channel
-/// WordCraft reads on each frame; cancelled is an empty list.
-fn file_dialog(request: FileDialogRequest) -> Receiver<FileDialogAnswer> {
-    let (tx, rx) = channel();
-    let picked = match &request {
-        FileDialogRequest::Open { purpose } => {
-            platform::pickers::pick(PickKind::OpenFile, None, &filters(wordcraft_ui_egui::open_filters(purpose)), None)
-        }
-        FileDialogRequest::OpenMany { purpose } => {
-            platform::pickers::pick(PickKind::OpenFiles, None, &filters(wordcraft_ui_egui::open_filters(purpose)), None)
-        }
-        // Save As, the exports and Save as Word Template: the system's Save picker, offering the
-        // suggested name's type. (The folder to start in is the picker's own choice.)
-        FileDialogRequest::Save { name, .. } => {
-            let ext = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("docx").to_ascii_lowercase();
-            platform::pickers::pick(PickKind::Save, None, &[(ext.to_uppercase(), vec![ext])], Some(name))
-        }
-    };
-    // craft-android waits for the answer on a worker thread, then wakes the interface.
-    platform::pickers::wait(picked, move |paths| {
-        let paths = paths.iter().filter_map(|p| p.to_str().map(str::to_owned)).filter(|p| !p.is_empty()).collect();
-        let _ = tx.send(Ok(paths));
-    });
-    rx
+/// arboard's backend: Android's clipboard.
+struct SystemClipboard;
+
+impl arboard::Backend for SystemClipboard {
+    fn get(&self) -> Option<arboard::Content> {
+        Some(match platform::clipboard::get()? {
+            Clip::Text(text) => arboard::Content::Text(text),
+            Clip::Html { html, text } => arboard::Content::Html { html, alt: Some(text) },
+            Clip::Image { width, height, rgba } => arboard::Content::Image { width, height, bytes: rgba },
+            Clip::Files(paths) => arboard::Content::Files(paths),
+        })
+    }
+
+    fn set(&self, content: arboard::Content) -> Result<(), String> {
+        platform::clipboard::set(match content {
+            arboard::Content::Text(text) => Clip::Text(text),
+            arboard::Content::Html { html, alt } => Clip::Html { html, text: alt.unwrap_or_default() },
+            arboard::Content::Image { width, height, bytes } => Clip::Image { width, height, rgba: bytes },
+            arboard::Content::Files(paths) => Clip::Files(paths),
+        })
+    }
 }
 
-fn services(print_dir: Arc<PathBuf>) -> Services {
-    Services {
-        file_dialog: Some(Box::new(file_dialog)),
-        // File › Print: WordCraft composes the PDF; Android's print dialog takes it from there
-        // (printer, copies, two-sided), as the browser's does for the web version.
-        print: Some(Box::new(move |pdf: &[u8]| platform::print::print_pdf(pdf, "WordCraft", &print_dir).map(|_| ()))),
-        clipboard_text: Some(Box::new(|| match platform::clipboard::get()? {
-            Clip::Text(text) | Clip::Html { text, .. } => Some(text),
-            _ => None,
-        })),
-        clipboard_html: Some(Box::new(|| match platform::clipboard::get()? {
-            Clip::Html { html, .. } => Some(html),
-            _ => None,
-        })),
-        // A formatted copy: its HTML beside its text, so other apps keep the formatting. Android's
-        // clipboard has no RTF or MathML.
-        set_clipboard_rich: Some(Box::new(|text: &str, html: &str, _rtf: &str, _mathml: &str| {
-            let clip = if html.is_empty() { Clip::Text(text.to_owned()) } else { Clip::Html { html: html.to_owned(), text: text.to_owned() } };
-            match platform::clipboard::set(clip) {
-                Ok(()) => true,
-                Err(e) => {
-                    log::warn!("dexwordcraft: clipboard: {e}");
-                    false
-                }
-            }
-        })),
-        clipboard_picture: Some(Box::new(|| match platform::clipboard::get()? {
-            Clip::Image { width, height, rgba } => Some(ClipboardPicture::Pixels { width, height, rgba }),
-            Clip::Files(files) => Some(ClipboardPicture::Files(files)),
-            _ => None,
-        })),
-        save_prefs: Some(Box::new(crate::prefs::try_save)),
-        // Personal templates live in `Templates` in the settings folder, made on first save.
-        templates_dir: crate::prefs::settings_dir().map(|d| d.join("Templates")),
-        ..Default::default()
+/// File › Print: WordCraft composes the PDF; Android's print dialog takes it from there (printer,
+/// copies, two-sided), as the browser's does for the web version.
+struct AndroidPrint {
+    dir: PathBuf,
+}
+
+impl SpoolBackend for AndroidPrint {
+    fn printers(&self) -> Option<Vec<craft::print::Printer>> {
+        None
+    }
+
+    fn chooses_printer(&self) -> bool {
+        false
+    }
+
+    fn prepare(&self, pdf: Vec<u8>, _job: craft::print::Job) -> Pending {
+        let dir = self.dir.clone();
+        Pending {
+            // The system dialog takes the job at once; there is nothing left to cancel.
+            cancel: Box::new(|| false),
+            run: Box::new(move || platform::print::print_pdf(&pdf, "WordCraft", &dir).map(|_| String::new()).map_err(craft::print::Error::Spool)),
+            waits_after_cancel: false,
+        }
     }
 }

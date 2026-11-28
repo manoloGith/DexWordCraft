@@ -37,6 +37,13 @@ egui = { version = "0.37", features = ["default_fonts"] }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "glow", "accesskit"] }
 log = "0.4"
 serde_json = "1"
+# craft-libs' framework at the revision upstream pins: the runtime, settings store, file service,
+# clipboard and print spool the interface runs on, as upstream/apps/wordcraft uses them.
+craft = { git = "https://github.com/storytold/craft-libs", rev = "0b8bbaf4c842da2d47de7b3fddd7170ba6115541", default-features = false, features = ["ui", "ui-app", "dialogs", "print", "settings", "window", "platform-appearance", "platform-clipboard-system"] }
+# The custom dictionary's spell checker, as the desktop loads it (craft-libs' craft-proof).
+wordcraft-proof = { package = "craft-proof", git = "https://github.com/storytold/craft-libs", rev = "0b8bbaf4c842da2d47de7b3fddd7170ba6115541", version = "=0.1.0" }
+# The PNG decoder the clipboard's pictures go through, as on the desktop.
+wordcraft-geom = { path = "../../upstream/crates/geom", features = ["image"] }
 # The shared Android layer of the Crafting Apps: input, lifecycle, pickers, clipboard, printing.
 craft-android = { path = "../../craft-android/crates/craft-android" }
 
@@ -44,3 +51,7 @@ craft-android = { path = "../../craft-android/crates/craft-android" }
 # GameActivity (craft-android's CraftActivity), not NativeActivity: eframe's `accesskit` is only
 # available with it.
 eframe = { version = "0.37", default-features = false, features = ["android-game-activity"] }
+# rfd and arboard, patched with craft-android's Android backends (root Cargo.toml): this crate
+# installs them.
+rfd = { version = "0.17.2", default-features = false }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }

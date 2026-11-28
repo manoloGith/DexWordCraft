@@ -8,7 +8,7 @@ usa la app Android.
 
 | Cambio | Por qué |
 |---|---|
-| Carpetas de fuentes en Android (`crates/fonts/src/fontdb/names.rs`: `/system/fonts` y `/product/fonts`) y nombres de archivo de Android en las fuentes de reserva CJK y árabe de la interfaz (`crates/fonts/src/ui_fallback.rs`) | Android guarda ahí sus fuentes (Roboto, Noto Serif, Noto CJK, árabe, hebreo, tailandés…) y no tiene fontconfig. Sin esto, los documentos solo tendrían las fuentes que WordCraft incrusta. |
+| Carpetas de fuentes en Android (`crates/fonts/src/fontdb/names.rs`: `/system/fonts` y `/product/fonts`) y fuentes de reserva de la interfaz buscadas en `/system/fonts` por escritura (`crates/ui-egui/src/app/fonts.rs`, módulo `android`: el catálogo de craft-libs no conoce Android) | Android guarda ahí sus fuentes (Roboto, Noto Serif, Noto CJK, árabe, hebreo, tailandés…) y no tiene fontconfig. Sin esto, los documentos solo tendrían las fuentes que WordCraft incrusta. |
 | Una sola ventana en Android (`crates/ui-egui/src/windows.rs`) | Una actividad de Android tiene una ventana. Los documentos se cambian dentro de ella, como en la versión web de WordCraft, en lugar de abrir una ventana nativa por documento. |
 | «Ayuda ▸ Buscar actualizaciones» en Android (`crates/ui-egui/src/updates_ui.rs`) | La autoactualización de escritorio no sirve en Android. La app la desactiva con `disable_self_update()`, que ya existía, y el diálogo dice que la actualiza la tienda o el instalador. |
 | Copia de recuperación inmediata (`Session::save_recovery_now`, `crates/engine/src/recovery.rs`) | La X de DeX no se puede interceptar. Al perder el foco, la app escribe ya la copia de recuperación de cada documento con cambios, en lugar de esperar a los 10 s de WordCraft. Con tests. |
@@ -55,3 +55,9 @@ El script:
 
 Después hay que compilar, probar, subir la rama con `--force-with-lease` y hacer commit del
 submódulo.
+
+Además, el `Cargo.toml` raíz de DexWordCraft parchea `rfd` y `arboard` con los backends Android de
+craft-android (`craft-android/vendor`), por los que pasan el servicio de archivos y el
+portapapeles de craft-libs, y `craft-platform` (`craft-android/vendor/craft-platform-0b8bbaf`),
+que compilaba en Android el portapapeles de Wayland y X11.
+

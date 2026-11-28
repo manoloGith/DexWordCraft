@@ -84,6 +84,6 @@ mod tests {
         run(&mut app, TabAction::Close(first));
         assert_eq!(app.session.documents().len(), 1, "a document with changes is not closed without asking");
         assert!(app.session.dirty);
-        assert!(app.dialog.is_some(), "the Save / Don't Save / Cancel prompt is up");
+        assert!(!app.dialog_host_mut().is_empty(), "the Save / Don't Save / Cancel prompt is up");
     }
 }
